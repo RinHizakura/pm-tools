@@ -1,48 +1,36 @@
 // Runtime PM get/put imbalance on the error path right after a get.
-// Run through rpm_scan.sh (needs rpm_macros.h for scoped_guard()).
+// Run through rpm_scan.sh (needs rpm_macros.h for scoped_guard()). The get's
+// result must go into a plain variable (ret = ..., int ret = ...).
 //
 //   leak       pm_runtime_get_sync() failed and the error path (gotos
-//              followed) returns without any put of the same device.
+//              followed) returns without any put of the same device. Not
+//              reported: the get sits in if (C) and a later if (C) puts the
+//              same device; the error path puts some other expression that
+//              this function never got (taken to be the same device spelled
+//              differently, e.g. dev vs priv->dev).
 //   extra-put  pm_runtime_resume_and_get() failed, which leaves the count
 //              unchanged, and the error path still puts. Puts of a device
 //              this function got earlier, and puts inside a loop, count as
 //              a normal unwind and are not reported.
 //
-// Known false positives, read every hit: a put under the same condition as
-// the get, the same device spelled differently (dev vs priv->dev), a put
-// done inside a helper.
+// Known false positives, read every hit: a put under a different condition
+// than the get, a put done inside a helper, a leak whose only put is in a
+// loop (spatch also walks the path where the loop runs zero times; ignoring
+// loop puts would hide unwinds that skip the failed element, e.g.
+// qcom-ssc-block-bus).
+// Known misses: a leak whose error path wrongly puts a device never got.
 
-// leak: pm_runtime_get_sync() keeps its ref on failure; error path never puts
-@leak exists@
-expression dev, ret;
-identifier r;
-type T;
-position p;
-@@
-(
-ret = pm_runtime_get_sync@p(dev);
-|
-T r = pm_runtime_get_sync@p(dev);
-)
-if (\(ret < 0\|ret\|r < 0\|r\))
-{
-  ... when != \(pm_runtime_put\|pm_runtime_put_noidle\|pm_runtime_put_sync\|pm_runtime_put_autosuspend\|pm_runtime_put_sync_autosuspend\|pm_runtime_put_sync_suspend\|pm_runtime_put_sync_noidle\)(dev)
-      when != \(ret = ...\|r = ...\)
-  return ...;
-}
-
-@script:python depends on leak@
-p << leak.p;
-@@
-print(f"{p[0].file}:{p[0].line}: leak: pm_runtime_get_sync() failure path returns without a put")
-
-// extra-put: pm_runtime_resume_and_get() leaves the count unchanged on failure.
-// A put of another device that this function got earlier is a normal unwind,
-// so remember every get per function first.
+// Rules run in file order, so the helper rules below fill these tables
+// before the fail_put and leak scripts read them.
 @initialize:python@
 @@
-GOT = {}
-SEEN = set()
+GOT = {}         # (file, function) -> [(line, device)] of every get
+ALIASED = set()  # (file, get line): error path puts another spelling
+
+def got_before(pos, dev):
+    """Did this function get dev before pos?"""
+    return any(line < int(pos.line) and e == dev
+               for line, e in GOT.get((pos.file, pos.current_element), []))
 
 @gets@
 identifier get =~ "^pm_runtime_(get|resume_and_get)";
@@ -71,40 +59,78 @@ while (...) { <+... put@l(...) ...+> }
 I(...) { <+... put@l(...) ...+> }
 )
 
-@script:python@
-l << loops.l;
-@@
-SEEN.add(("loop", l[0].file, l[0].line))
-
-@extra exists@
-expression dev, ret, other;
-identifier r;
-type T;
+// if (C) { get } ... if (C) { put }: spatch treats the two ifs as unrelated
+@same_cond exists@
+expression C, dev;
 identifier put =~ "^pm_runtime_put";
-position p, q;
+position p;
+@@
+if (C) { <+... pm_runtime_get_sync@p(dev) ...+> }
+...
+if (C) { <+... put(dev) ...+> }
+
+// An error path that puts after a failed get. After pm_runtime_get_sync()
+// a put of another expression never got is the same device spelled
+// differently (dev vs priv->dev). After pm_runtime_resume_and_get(), which
+// leaves the count unchanged on failure, any put is extra-put unless it
+// unwinds a device this function got earlier.
+@fail_put exists@
+expression dev, other;
+identifier ret, put =~ "^pm_runtime_put";
+identifier get = {pm_runtime_get_sync, pm_runtime_resume_and_get};
+type T;
+position p, q != loops.l;
 @@
 (
-ret = pm_runtime_resume_and_get@p(dev);
+ret = get@p(dev);
 |
-T r = pm_runtime_resume_and_get@p(dev);
+T ret = get@p(dev);
 )
-if (\(ret < 0\|ret\|r < 0\|r\))
+if (\(ret < 0\|ret\))
 {
-  ... when != \(ret = ...\|r = ...\)
+  ... when != ret = ...
   put@q(other);
   ...
   return ...;
 }
 
-@script:python depends on extra@
-p << extra.p;
-q << extra.q;
-dev << extra.dev;
-other << extra.other;
+@script:python@
+p << fail_put.p;
+q << fail_put.q;
+get << fail_put.get;
+dev << fail_put.dev;
+other << fail_put.other;
 @@
-got_before = any(line < int(p[0].line) and e == other
-                 for line, e in GOT.get((p[0].file, p[0].current_element), []))
-in_loop = ("loop", q[0].file, q[0].line) in SEEN
-if (other == dev or not got_before) and not in_loop and (p[0].file, p[0].line, q[0].line) not in SEEN:
-    SEEN.add((p[0].file, p[0].line, q[0].line))
+if other != dev and got_before(p[0], other):
+    pass  # normal unwind of an earlier get
+elif get == "pm_runtime_get_sync":
+    if other != dev:
+        ALIASED.add((p[0].file, p[0].line))
+else:
     print(f"{p[0].file}:{p[0].line}: extra-put: put at line {q[0].line} after failed pm_runtime_resume_and_get()")
+
+// leak: pm_runtime_get_sync() keeps its ref on failure; error path never puts
+@leak exists@
+expression dev;
+identifier ret, put =~ "^pm_runtime_put";
+type T;
+position p != same_cond.p;
+@@
+(
+ret = pm_runtime_get_sync@p(dev);
+|
+T ret = pm_runtime_get_sync@p(dev);
+)
+if (\(ret < 0\|ret\))
+{
+  ... when != put(dev)
+      when != ret = ...
+  return ...;
+}
+
+@script:python depends on leak@
+p << leak.p;
+@@
+if (p[0].file, p[0].line) not in ALIASED:
+    print(f"{p[0].file}:{p[0].line}: leak: pm_runtime_get_sync() failure path returns without a put")
+
