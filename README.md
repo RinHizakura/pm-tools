@@ -31,9 +31,11 @@ of a connected WiFi interface
 
 ### rpm
 
-* `rpm_audit.py`: Observe runtime PM usage counts. Default: list devices kept
+* `audit/rpm_audit.py`: Observe runtime PM usage counts. Default: list devices kept
 active (held refs, refused suspend, error state) with bus/driver/QoS context
 to judge. `-n N -- CMD`: run CMD N times and list devices whose usage count
-grew (leak hunting).
-
-Needs `CONFIG_PM_ADVANCED_DEBUG=y`.
+grew (leak hunting). Needs `CONFIG_PM_ADVANCED_DEBUG=y`.
+* `scan/rpm_scan.sh`: Scan kernel sources for runtime PM get/put imbalance on error
+paths (`pm_runtime_get_sync()` failure without put, extra put after a failed
+`pm_runtime_resume_and_get()`), following gotos. Coccinelle rule in
+`rpm_scan.cocci`; needs `spatch`. Every hit needs reading.
