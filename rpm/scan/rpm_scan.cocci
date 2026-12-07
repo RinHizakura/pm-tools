@@ -13,11 +13,10 @@
 // Read every hit. Cross-function checks only look within one file and lean
 // on heuristics: state flags guarding enable/disable, a put under a
 // different condition or in a loop can make a hit wrong, and a disable with
-// its own early return hides a real imbalance. A full drivers/ run takes
-// about ten minutes.
+// its own early return hides a real imbalance.
 
-// Rules run in file order, so the helper rules below fill these tables
-// before the fail_put and leak scripts read them.
+// Rules run in file order: the collecting rules fill these tables before
+// the reporting rules further down read them.
 @initialize:python@
 @@
 GOT = {}             # (file, function) -> [(line, device)] of every get
