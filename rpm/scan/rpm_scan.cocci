@@ -28,6 +28,13 @@ DISABLES = {}        # (file, enable fn) -> disable fn of the same ops pair
 VOID_FN = set()      # (file, function): returns void
 DROPS = set()        # (file, function): error return after dropping a ref it never got
 
+import hashlib
+
+def report(pos, kind, msg):
+    """Print a hit; its id hashes file, function and kind (not the line, which drifts)."""
+    hid = hashlib.sha1(f"{pos.file}:{pos.current_element}:{kind}".encode()).hexdigest()[:8]
+    print(f"{hid} {pos.file}:{pos.line}: {pos.current_element}(): {kind}: {msg}")
+
 def got_before(pos, dev):
     """Did this function get dev before pos?"""
     return any(line < int(pos.line) and e == dev
@@ -243,7 +250,7 @@ elif get == "pm_runtime_get_sync":
     if other != dev:
         ALIASED.add((p[0].file, p[0].line))
 else:
-    print(f"{p[0].file}:{p[0].line}: extra-put: put at line {q[0].line} after failed pm_runtime_resume_and_get()")
+    report(p[0], "extra-put", f"put at line {q[0].line} after failed pm_runtime_resume_and_get()")
 
 // leak: pm_runtime_get_sync() keeps its ref on failure; error path never puts
 @leak exists@
@@ -270,7 +277,7 @@ p << leak.p;
 key = (p[0].file, p[0].line)
 if (key not in ALIASED and key not in HELPER_PUT
         and not paired_disable(p[0].file, p[0].current_element)):
-    print(f"{p[0].file}:{p[0].line}: leak: pm_runtime_get_sync() failure path returns without a put")
+    report(p[0], "leak", f"pm_runtime_get_sync() failure path returns without a put")
 
 // a probe that returns the result of get_sync keeps the ref when it fails
 @probes@
@@ -290,7 +297,7 @@ f(...) {
 @script:python@
 p << probe_ret.p;
 @@
-print(f"{p[0].file}:{p[0].line}: leak: probe returns pm_runtime_get_sync(), which keeps the ref on failure")
+report(p[0], "leak", f"probe returns pm_runtime_get_sync(), which keeps the ref on failure")
 
 // success path falls into an error label that drops the ref just taken
 @fallthrough exists@
@@ -315,7 +322,7 @@ i = int(q[0].line) - 2
 while i > 0 and (not lines[i].strip() or lines[i].strip().endswith(":")):
     i -= 1
 if not lines[i].strip().startswith(("return", "goto")):
-    print(f"{p[0].file}:{p[0].line}: fall-through: success path reaches pm_runtime_put_noidle() at line {q[0].line}")
+    report(p[0], "fall-through", f"success path reaches pm_runtime_put_noidle() at line {q[0].line}")
 
 // a void enable that returns before its own get: the paired disable still puts
 @en_early exists@
@@ -334,7 +341,7 @@ r << en_early.r;
 @@
 d = paired_disable(r[0].file, e)
 if d and (r[0].file, e) in GOT:
-    print(f"{r[0].file}:{r[0].line}: extra-put: {e}() returns before its get, {d}() still puts")
+    report(r[0], "extra-put", f"{e}() returns before its get, {d}() still puts")
 
 // a void enable whose resume_and_get fails: the paired disable still puts
 @en_rag exists@
@@ -360,7 +367,7 @@ p << en_rag.p;
 @@
 d = paired_disable(p[0].file, e, MAY_PUT)  # a flag set before the get may let disable put
 if d:
-    print(f"{p[0].file}:{p[0].line}: extra-put: {e}() returns on resume failure, {d}() still puts")
+    report(p[0], "extra-put", f"{e}() returns on resume failure, {d}() still puts")
 
 // the caller puts again after a callee that dropped the ref has failed
 @caller_put exists@
@@ -377,4 +384,4 @@ c << caller_put.c;
 q << caller_put.q;
 @@
 if (c[0].file, f) in DROPS:
-    print(f"{c[0].file}:{c[0].line}: extra-put: {f}() can fail after dropping the ref, put again at line {q[0].line}")
+    report(c[0], "extra-put", f"{f}() can fail after dropping the ref, put again at line {q[0].line}")

@@ -39,3 +39,6 @@ grew (leak hunting). Needs `CONFIG_PM_ADVANCED_DEBUG=y`.
 paths (`pm_runtime_get_sync()` failure without put, extra put after a failed
 `pm_runtime_resume_and_get()`), following gotos. Coccinelle rule in
 `rpm_scan.cocci`; needs `spatch`. Every hit needs reading.
+* `scan/rpm_check.sh`: Each hit starts with an id (hash of file, function and
+kind). `rpm_scan.sh drivers | rpm_check.sh` prints hits whose id is not yet in
+`findings.json`, a local triage record (git-ignored). Needs `jq`.
